@@ -24,7 +24,7 @@ RUN git clone --depth 1 --recurse-submodules --shallow-submodules \
 # --- runtime ---
 FROM ${BUILD_FROM}
 
-ARG SUPLA_CLOUD_VERSION=26.11.01
+ARG SUPLA_CLOUD_VERSION=26.11.02
 
 ENV S6_CMD_WAIT_FOR_SERVICES_MAXTIME=0 \
     S6_BEHAVIOUR_IF_STAGE2_FAILS=2

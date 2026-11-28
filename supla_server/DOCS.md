@@ -96,7 +96,7 @@ To install the rule, the app needs the `NET_ADMIN` privilege, so Home Assistant 
 
 ### What the app contacts with Internet access on
 
-This is from reading the source of SUPLA Cloud 26.11.01 and supla-server 26.11.01. SUPLA's server answers "403 Forbidden" to servers not registered with it, and this app doesn't register, so nothing below that goes to SUPLA works in this app, even with Internet access on.
+This is from reading the source of SUPLA Cloud 26.11.02 and supla-server 26.11.01. SUPLA's server answers "403 Forbidden" to servers not registered with it, and this app doesn't register, so nothing below that goes to SUPLA works in this app, even with Internet access on.
 
 These happen without you doing anything. Both go to `autodiscover.supla.org`, and send the SUPLA Cloud version, not your account, devices or data.
 

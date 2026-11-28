@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- SUPLA Cloud 26.11.02 (from 26.11.01). It fixes the database upgrade to 26.11, which could fail when two OAuth apps had the same public client ID. If 0.3.0 failed to start after the update for that reason, 0.3.1 finishes the upgrade.
+
 ## 0.3.0
 
 - SUPLA Cloud 26.11.01 and supla-server and supla-scheduler 26.11.01 (from 26.05.01 and 26.05). New: smoke, carbon monoxide and gas sensors, battery state of channels, feedback for device configuration that waits for a device to come online, warnings about conflicting channel changes, and security fixes. The first start upgrades the database, so to be able to go back to 0.2.0, back up the app when you update.
