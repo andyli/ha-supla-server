@@ -1,29 +1,47 @@
 #!/bin/bash
 # Usage: <service output> | supla-log-filter <service>
-# Copies stdin to stdout without the errors that <service> logs because the app's Internet access
-# is blocked (see init-supla). The run scripts pipe through it only while the block is on.
+# Copies stdin to stdout without lines that are noise in the app log:
+# - supla-server: Home Assistant's watchdog check, always.
+# - Both: the errors <service> logs because the app's Internet access is blocked, while the block is on
+#   (see init-supla). cloud-tasks' run script pipes through this only while the block is on.
 # Each pattern matches one exact line, so other errors still show.
 set -euo pipefail
 
+blocked=false
+if [[ -f /run/supla/internet_blocked ]]; then blocked=true; fi
+patterns=()
+
 case "${1:-}" in
   supla-server)
-    patterns=(
-      # Every minute: the token request to SUPLA's push and Google Home gateway is refused.
-      '^ERR\[[^]]*\] curl_easy_perform\(\) failed: Could not connect to server\. https://autodiscover\.supla\.org/service-tokens$'
+    # Every 2 minutes: Home Assistant's watchdog (`watchdog` in config.yaml) checks that port 2016 is open.
+    # The Supervisor, which is always 172.30.32.2 on Home Assistant's internal network, connects and closes
+    # without a TLS handshake, and supla-server logs the connection and a failed handshake.
+    supervisor='172\.30\.32\.2'
+    patterns+=(
+      "^INFO\\[[^]]*\\] Connection accepted: ${supervisor}:[0-9]+ ClientSD: [0-9]+ Secure: 1\$"
+      "^WARNING\\[[^]]*\\] SECURITY: supla-port-abuse reason=tls_handshake_failed ip=${supervisor} port=2016 secure=1 client_port=[0-9]+ client_sd=[0-9]+ ssl_error=[0-9]+ errno=[0-9]+\$"
     )
+    if $blocked; then
+      patterns+=(
+        # Every minute: the token request to SUPLA's push and Google Home gateway is refused.
+        '^ERR\[[^]]*\] curl_easy_perform\(\) failed: Could not connect to server\. https://autodiscover\.supla\.org/service-tokens$'
+      )
+    fi
     ;;
   cloud-tasks)
-    # Every 2 hours: the ESP update fetch is refused. (Since SUPLA Cloud 26.11 the energy price
-    # fetch only runs on servers registered with SUPLA, so it no longer fails here.)
-    # Each failure logs a warning, the error, and Symfony's error block (blank, message, command, blank).
-    fetches='supla:esp:synchronize-updates'
-    patterns=(
-      '\[supla_http_client\] Target service does not respond\. \["address" => "https://autodiscover\.supla\.org/'
-      "Error thrown while running command \"${fetches}\"\\. Message: \"Service temporarily unavailable\""
-      '^\[[^]]*\] In SuplaBrokerHttpClient\.php line [0-9]+: +Service temporarily unavailable +$'
-      "^\\[[^]]*\\] ${fetches}\$"
-      '^\[[^]]*\] $'
-    )
+    if $blocked; then
+      # Every 2 hours: the ESP update fetch is refused. (Since SUPLA Cloud 26.11 the energy price
+      # fetch only runs on servers registered with SUPLA, so it no longer fails here.)
+      # Each failure logs a warning, the error, and Symfony's error block (blank, message, command, blank).
+      fetches='supla:esp:synchronize-updates'
+      patterns+=(
+        '\[supla_http_client\] Target service does not respond\. \["address" => "https://autodiscover\.supla\.org/'
+        "Error thrown while running command \"${fetches}\"\\. Message: \"Service temporarily unavailable\""
+        '^\[[^]]*\] In SuplaBrokerHttpClient\.php line [0-9]+: +Service temporarily unavailable +$'
+        "^\\[[^]]*\\] ${fetches}\$"
+        '^\[[^]]*\] $'
+      )
+    fi
     ;;
   *)
     echo "usage: supla-log-filter supla-server|cloud-tasks" >&2
@@ -31,6 +49,7 @@ case "${1:-}" in
     ;;
 esac
 
+if (( ${#patterns[@]} == 0 )); then exec cat; fi
 args=()
 for p in "${patterns[@]}"; do args+=(-e "${p}"); done
 # grep exits 1 when it drops every line; that isn't an error here.

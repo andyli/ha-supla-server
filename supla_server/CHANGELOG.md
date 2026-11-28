@@ -3,6 +3,7 @@
 ## 0.3.1
 
 - SUPLA Cloud 26.11.02 (from 26.11.01). It fixes the database upgrade to 26.11, which could fail when two OAuth apps had the same public client ID. If 0.3.0 failed to start after the update for that reason, 0.3.1 finishes the upgrade.
+- The app leaves Home Assistant's watchdog checks out of its log. Every 2 minutes the watchdog checks that port 2016 is open, and supla-server logged each check as a connection and a `SECURITY: supla-port-abuse reason=tls_handshake_failed` warning from `172.30.32.2`, the Supervisor.
 
 ## 0.3.0
 

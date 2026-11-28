@@ -105,11 +105,7 @@ def check_internet_blocked() -> None:
         ok(f"SUPLA Cloud's request to autodiscover.supla.org failed in {secs:.1f}s")
 
     # The errors the block causes are left out of the logs by supla-log-filter.
-    for service in ("supla-server", "cloud-tasks"):
-        if any(cmd[-2:] == ["supla-log-filter", service] for cmd in process_cmdlines()):
-            ok(f"{service} logs through supla-log-filter")
-        else:
-            fail(f"{service} doesn't log through supla-log-filter")
+    check_logs_through_filter("cloud-tasks")
     raw = subprocess.run(
         ["/command/s6-setuidgid", "www-data", "php", "bin/console", "supla:dispatch-cyclic-tasks", "--no-interaction", "--all"],
         cwd="/var/www/cloud", check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300,
@@ -126,6 +122,38 @@ def check_internet_blocked() -> None:
         fail("supla-log-filter dropped cyclic-task output it should keep")
     else:
         ok("supla-log-filter leaves out the cyclic tasks' blocked-request errors, and only those")
+
+
+def check_logs_through_filter(service: str) -> None:
+    if any(cmd[-2:] == ["supla-log-filter", service] for cmd in process_cmdlines()):
+        ok(f"{service} logs through supla-log-filter")
+    else:
+        fail(f"{service} doesn't log through supla-log-filter")
+
+
+def check_watchdog_filtered() -> None:
+    """supla-log-filter leaves out Home Assistant's watchdog check of port 2016, whatever the options.
+
+    The watchdog's connections come from the Supervisor, which this test can't stand in for, so the lines
+    are copied from a real app log (supla-core 26.11.01): the Supervisor's, and the same from a device.
+    """
+    check_logs_through_filter("supla-server")
+    watchdog = [
+        "INFO[19:41:22.513951] Connection accepted: 172.30.32.2:45932 ClientSD: 50 Secure: 1",
+        (
+            "WARNING[19:41:22.515127] SECURITY: supla-port-abuse reason=tls_handshake_failed ip=172.30.32.2 port=2016"
+            " secure=1 client_port=45932 client_sd=50 ssl_error=1 errno=0"
+        ),
+    ]
+    device = [line.replace("172.30.32.2", "192.168.1.20") for line in watchdog]
+    filtered = subprocess.run(
+        ["supla-log-filter", "supla-server"], input="\n".join(watchdog + device) + "\n",
+        check=False, capture_output=True, text=True, timeout=30,
+    ).stdout.splitlines()
+    if filtered != device:
+        fail("supla-log-filter should leave out exactly the watchdog's two lines, but left:\n  " + "\n  ".join(filtered))
+    else:
+        ok("supla-log-filter leaves out the watchdog's checks, and keeps the same lines from a device")
 
 
 def process_cmdlines() -> list[list[str]]:
@@ -177,6 +205,8 @@ def main() -> int:
             fail(f"supla-server on {port}: {err}")
         else:
             ok(f"supla-server listens on {port}")
+
+    check_watchdog_filtered()
 
     if not options.get("internet_access", False):
         check_internet_blocked()
