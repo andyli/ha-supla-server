@@ -137,6 +137,12 @@ To run SUPLA Cloud console commands, open a shell in the app's container (for ex
 docker exec -it addon_<slug> supla-console list supla
 ```
 
+## AppArmor
+
+The app has its own AppArmor profile instead of Docker's default one. It confines each service to the files, network access and privileges it needs. SUPLA Cloud's web UI (Apache and PHP) and supla-server, the parts that devices, phones and browsers connect to, can't start other programs. They also can't read the app's options, which hold your password, or supla-server's configuration, which holds the MQTT password, and they can write only their own data.
+
+Home Assistant loads the profile when you install or update the app.
+
 ## Known limitations
 
 - No email: SUPLA Cloud can't send mail, so password reset by email doesn't work.

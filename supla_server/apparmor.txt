@@ -1,0 +1,273 @@
+#include <tunables/global>
+
+# AppArmor profile for the SUPLA Server app.
+#
+# The Supervisor loads it on install and update, and renames the profile below to the app's full slug
+# (e.g. "local_supla_server"). Peers are matched with "*_supla_server" so the name works either way.
+#
+# Layout:
+# - This top-level profile runs s6-overlay, bashio and the init scripts (init-supla, init-cloud), the
+#   backup_pre hook and anything started with `docker exec`. They run as root, aren't reachable from
+#   the network, and need wide file access (config, secrets, certificates, the MariaDB data dir), so
+#   it allows all files apart from the kernel interfaces Docker's default profile also denies.
+# - Each long-running service runs in its own child profile with only what it needs. The ones that
+#   face the network (Apache with SUPLA Cloud's PHP, supla-server) can't start other programs, can't
+#   read options.json, secrets.env or supla.cfg (MQTT password), and can only write their own state.
+#
+# To find missing rules: add "complain" to the flags of every profile, update the app, use it, and read
+# `journalctl _TRANSPORT=audit -g 'apparmor="ALLOWED"'` on the host. Then remove "complain".
+
+profile supla_server flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  file,
+  signal,
+  network inet,
+  network inet6,
+  network unix,
+  # nft talks to the kernel over netlink; getaddrinfo uses it too.
+  network netlink raw,
+
+  # Setup: chown of /data dirs, s6-setuidgid, and nft for the Internet block (`privileged: NET_ADMIN`).
+  capability chown,
+  capability dac_override,
+  capability dac_read_search,
+  capability fowner,
+  capability fsetid,
+  capability kill,
+  capability net_admin,
+  capability setgid,
+  capability setuid,
+
+  ptrace (read) peer=*_supla_server//*,
+
+  # Same as Docker's default profile.
+  deny mount,
+  deny umount,
+  deny pivot_root,
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+
+  # Services, each in its own profile. "file," above would run them in this one (ix); exact paths win.
+  /usr/sbin/apache2 cx -> apache,
+  /usr/bin/php8.4 cx -> php,
+  /usr/sbin/mariadbd cx -> mariadb,
+  /usr/local/bin/supla-server cx -> supla-server,
+  /usr/local/bin/supla-scheduler cx -> supla-scheduler,
+
+  # SUPLA Cloud's web UI: Apache, with PHP running inside it (mod_php).
+  # Starts as root to bind 80/443 and read the certificate, then serves as www-data.
+  profile apache flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+    #include <abstractions/nameservice>
+    #include <abstractions/openssl>
+    #include <abstractions/ssl_certs>
+
+    signal (receive) peer=*_supla_server,
+    signal (send, receive) peer=*_supla_server//apache,
+
+    capability chown,
+    capability dac_override,
+    capability kill,
+    capability net_bind_service,
+    capability setgid,
+    capability setuid,
+
+    # Listening; MariaDB on 127.0.0.1; webhooks and SUPLA's services when Internet access is on.
+    network inet stream,
+    network inet6 stream,
+    network inet dgram,
+    network inet6 dgram,
+    network unix stream,
+    network netlink raw,
+
+    /usr/sbin/apache2 mr,
+    /usr/lib/apache2/modules/*.so mr,
+    /etc/apache2/** r,
+    /etc/mime.types r,
+    /run/apache2/ rw,
+    /run/apache2/** rwk,
+    /run/lock/apache2/ rw,
+    /run/lock/apache2/** rwk,
+    /var/log/apache2/ r,
+    /var/log/apache2/** rw,
+
+    # Web UI certificate: /run/supla/cloud.{crt,key} link to one of these (see init-supla).
+    /run/supla/cloud.{crt,key} r,
+    /data/ssl/cloud.{crt,key} r,
+    /ssl/** r,
+
+    # PHP and SUPLA Cloud.
+    /etc/php/8.4/** r,
+    /usr/lib/php/** mr,
+    /usr/share/php/** r,
+    /usr/share/zoneinfo/** r,
+    /var/www/cloud/** r,
+    /var/www/cloud/var/ rw,
+    /var/www/cloud/var/** rwk,
+    # var/local links here.
+    /data/cloud-local/ rw,
+    /data/cloud-local/** rwk,
+    /var/lib/php/sessions/ r,
+    /var/lib/php/sessions/** rwk,
+    /tmp/ r,
+    /tmp/** rwk,
+    # supla-server's control socket.
+    /run/supla/supla-server-ctrl.sock rw,
+    # OPcache's shared memory, an anonymous shared mapping, which AppArmor sees as "/".
+    / rw,
+
+    @{PROC}/@{pid}/** r,
+    # ErrorLog /dev/stderr.
+    @{PROC}/@{pid}/fd/2 w,
+    @{PROC}/sys/kernel/random/boot_id r,
+  }
+
+  # SUPLA Cloud's console: init-cloud, the cloud-messenger and cloud-tasks services, supla-console.
+  # Started as www-data by s6-setuidgid.
+  profile php flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+    #include <abstractions/nameservice>
+    #include <abstractions/openssl>
+    #include <abstractions/ssl_certs>
+
+    signal (receive) peer=*_supla_server,
+
+    network inet stream,
+    network inet6 stream,
+    network inet dgram,
+    network inet6 dgram,
+    network unix stream,
+    network netlink raw,
+
+    /usr/bin/php8.4 mr,
+    /etc/php/8.4/** r,
+    /usr/lib/php/** mr,
+    /usr/share/php/** r,
+    /usr/share/zoneinfo/** r,
+    /var/www/cloud/** r,
+    /var/www/cloud/var/ rw,
+    /var/www/cloud/var/** rwk,
+    /data/cloud-local/ rw,
+    /data/cloud-local/** rwk,
+    /tmp/ r,
+    /tmp/** rwk,
+    /run/supla/supla-server-ctrl.sock rw,
+    # OPcache's shared memory (see above).
+    / rw,
+
+    @{PROC}/@{pid}/** r,
+    @{PROC}/sys/kernel/random/boot_id r,
+  }
+
+  # Listens on 127.0.0.1:3306 and /run/mysqld/mysqld.sock. Also started by mariadb-install-db.
+  profile mariadb flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+    #include <abstractions/nameservice>
+    #include <abstractions/openssl>
+
+    signal (receive) peer=*_supla_server,
+    signal (send, receive) peer=*_supla_server//mariadb,
+
+    capability dac_override,
+    capability setgid,
+    capability setuid,
+    capability sys_nice,
+    capability sys_resource,
+
+    network inet stream,
+    network inet6 stream,
+    network unix stream,
+
+    /usr/sbin/mariadbd mr,
+    /etc/mysql/** r,
+    /usr/share/mariadb/** r,
+    /usr/share/mysql/** r,
+    /usr/lib/mysql/plugin/ r,
+    /usr/lib/mysql/plugin/*.so mr,
+    /usr/share/zoneinfo/** r,
+    /data/mysql/ rw,
+    /data/mysql/** rwk,
+    /run/mysqld/ rw,
+    /run/mysqld/** rwk,
+    /tmp/ r,
+    /tmp/** rwk,
+
+    @{PROC}/@{pid}/** r,
+    @{PROC}/sys/kernel/** r,
+    @{PROC}/sys/fs/** r,
+    /sys/devices/system/cpu/** r,
+    /sys/fs/cgroup/** r,
+    # InnoDB checks whether each disk is an SSD, and its block size.
+    /sys/block/ r,
+    /sys/devices/**/dev r,
+    /sys/devices/**/queue/{rotational,physical_block_size} r,
+  }
+
+  # Devices and the SUPLA mobile apps connect on 2015/2016. Runs as root with group www-data.
+  profile supla-server flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+    #include <abstractions/nameservice>
+    #include <abstractions/openssl>
+    #include <abstractions/ssl_certs>
+
+    signal (receive) peer=*_supla_server,
+    signal (send, receive) peer=*_supla_server//supla-server,
+
+    capability setgid,
+    capability setuid,
+
+    # Listening; MariaDB; Mosquitto; autodiscover.supla.org when Internet access is on.
+    network inet stream,
+    network inet6 stream,
+    network inet dgram,
+    network inet6 dgram,
+    network unix stream,
+    network netlink raw,
+
+    /usr/local/bin/supla-server mr,
+    /etc/supla-server/supla.cfg r,
+    /data/ssl/server.{crt,key} r,
+    /run/supla/ r,
+    /run/supla/supla-server-ctrl.sock rw,
+    /usr/share/zoneinfo/** r,
+
+    @{PROC}/@{pid}/** r,
+  }
+
+  # Runs schedules: reads MariaDB, sends actions to supla-server's control socket.
+  profile supla-scheduler flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+    #include <abstractions/nameservice>
+    #include <abstractions/openssl>
+    signal (receive) peer=*_supla_server,
+    signal (send, receive) peer=*_supla_server//supla-scheduler,
+
+    capability setgid,
+    capability setuid,
+
+    network inet stream,
+    network inet6 stream,
+    network unix stream,
+    network netlink raw,
+
+    /usr/local/bin/supla-scheduler mr,
+    /etc/supla-server/supla.cfg r,
+    /run/supla/supla-server-ctrl.sock rw,
+    /usr/share/zoneinfo/** r,
+
+    @{PROC}/@{pid}/** r,
+  }
+}

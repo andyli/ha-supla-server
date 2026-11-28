@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- The app has its own AppArmor profile, which confines each of its services to what it needs. SUPLA Cloud's web UI and supla-server can't start other programs, and can't read the app's options or the MQTT password. See "AppArmor" in the documentation.
+
 ## 0.3.1
 
 - SUPLA Cloud 26.11.02 (from 26.11.01). It fixes the database upgrade to 26.11, which could fail when two OAuth apps had the same public client ID. If 0.3.0 failed to start after the update for that reason, 0.3.1 finishes the upgrade.
